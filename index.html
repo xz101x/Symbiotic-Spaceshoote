@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Symbiotic Space</title>
+  <style>
+    :root{
+      --bg:#020204;
+      --neon:#00FF7A; /* neon green */
+      --muted:#0b0b0c;
+      --ui: rgba(0,255,122,0.08);
+      --font: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#000013 0%, #020204 70%);color:var(--neon);font-family:var(--font);}
+    .wrap{display:flex;flex-direction:column;align-items:center;gap:12px;padding:18px}
+    h1{margin:0;font-size:20px;letter-spacing:1px;color:var(--neon);text-shadow:0 0 10px rgba(0,255,122,0.12)}
+    canvas{background: radial-gradient(ellipse at center, rgba(0,255,122,0.02), transparent 40%), transparent;border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,0.6);display:block}
+    .hud{display:flex;gap:12px;align-items:center}
+    .panel{background:linear-gradient(180deg, rgba(0,0,0,0.35), rgba(255,255,255,0.02));padding:8px 12px;border-radius:8px;border:1px solid rgba(0,255,122,0.12);backdrop-filter: blur(4px)}
+    .btn{border:1px solid rgba(0,255,122,0.18);padding:6px 10px;border-radius:6px;background:transparent;color:var(--neon);cursor:pointer}
+    .controls{font-size:13px;opacity:0.9}
+    footer{font-size:12px;color:rgba(0,255,122,0.6)}
+    #levelUpMsg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:32px;font-weight:bold;color:var(--neon);text-shadow:0 0 20px var(--neon);opacity:0;transition:opacity 0.4s ease;}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Symbiotic Space</h1>
+    <div class="hud">
+      <div class="panel">Score: <span id="score">0</span></div>
+      <div class="panel">Lives: <span id="lives">3</span></div>
+      <div class="panel controls">Move: ←↑↓→ or A W S D • Shoot: Space</div>
+      <button id="restart" class="btn">Restart</button>
+    </div>
+    <canvas id="game" width="780" height="520"></canvas>
+    <div style="width:780px;display:flex;justify-content:space-between;align-items:center">
+      <div style="color:rgba(0,255,122,0.4);font-size:13px">Neon green theme — inspired by classic space shooters</div>
+      <footer>Made with ❤️ — open the page locally or host on GitHub Pages</footer>
+    </div>
+  </div>
+  <div id="levelUpMsg">LEVEL UP!</div>
+
+  <script>
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const neon = getComputedStyle(document.documentElement).getPropertyValue('--neon') || '#00FF7A';
+
+  // Game state
+  let score = 0, lives = 3, running = true;
+  let level = 1;
+  let enemyBaseMin = -1.7, enemyBaseMax = -0.55; // reduced speed (~30% slower)
+  let enemySpawnMin = 18, enemySpawnMax = 45;
+
+  document.getElementById('score').innerText = score;
+  document.getElementById('lives').innerText = lives;
+
+  const keys = {};
+  window.addEventListener('keydown', e=>{keys[e.key.toLowerCase()] = true; if(e.key === ' '){e.preventDefault();}});
+  window.addEventListener('keyup', e=>{keys[e.key.toLowerCase()] = false;});
+
+  const player = { x:80, y:H/2, w:28, h:22, speed:4.5, cooldown:0 };
+  const bullets = [], enemies = [], particles = [];
+  function rand(min,max){return Math.random()*(max-min)+min}
+
+  let enemyTimer = 0;
+  function spawnEnemy(){
+    const size = Math.floor(rand(18,40));
+    const y = rand(size/2, H - size/2);
+    enemies.push({x: W + size, y, w: size, h: size, vx: rand(enemyBaseMin, enemyBaseMax), hp: Math.ceil(size/12)});
+  }
+
+  function rects(a,b){return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;}
+
+  // Difficulty scaling
+  function handleDifficulty(){
+    if(score > 0 && score % 500 === 0){
+      level++;
+      enemyBaseMin -= 0.2; enemyBaseMax -= 0.2;
+      enemySpawnMin = Math.max(8, enemySpawnMin - 2);
+      enemySpawnMax = Math.max(20, enemySpawnMax - 3);
+      showLevelUp();
+    }
+  }
+
+  function showLevelUp(){
+    const msg = document.getElementById('levelUpMsg');
+    msg.style.opacity = 1;
+    setTimeout(()=>{ msg.style.opacity = 0; }, 1000);
+  }
+
+  let last = 0;
+  function loop(ts){
+    const dt = Math.min(32, ts - last); last = ts;
+    if(!running){drawPause(); return}
+    update(dt/16); render();
+    requestAnimationFrame(loop);
+  }
+
+  function update(dt){
+    if(keys['arrowup'] || keys['w']) player.y -= player.speed * dt;
+    if(keys['arrowdown'] || keys['s']) player.y += player.speed * dt;
+    if(keys['arrowleft'] || keys['a']) player.x -= player.speed * dt;
+    if(keys['arrowright'] || keys['d']) player.x += player.speed * dt;
+    player.x = Math.max(6, Math.min(W - player.w - 6, player.x));
+    player.y = Math.max(6, Math.min(H - player.h - 6, player.y));
+
+    if((keys[' '] || keys['space']) && player.cooldown <= 0){
+      bullets.push({x:player.x + player.w, y:player.y + player.h/2 - 4, w:10, h:6, vx:7});
+      player.cooldown = 10;
+    }
+    if(player.cooldown > 0) player.cooldown -= dt;
+
+    for(let i=bullets.length-1;i>=0;i--){
+      const b = bullets[i]; b.x += b.vx * dt;
+      if(b.x > W+20) bullets.splice(i,1);
+    }
+
+    enemyTimer -= dt;
+    if(enemyTimer <= 0){ spawnEnemy(); enemyTimer = rand(enemySpawnMin, enemySpawnMax); }
+
+    for(let i=enemies.length-1;i>=0;i--){
+      const e = enemies[i]; e.x += e.vx * dt;
+      for(let j=bullets.length-1;j>=0;j--){
+        if(rects(e, bullets[j])){
+          bullets.splice(j,1);
+          e.hp--;
+          particles.push(...explode(bullets[j].x, bullets[j].y, 6));
+          if(e.hp <= 0){
+            score += Math.max(5, Math.floor(e.w));
+            document.getElementById('score').innerText = score;
+            handleDifficulty();
+            particles.push(...explode(e.x + e.w/2, e.y + e.h/2, 14));
+            enemies.splice(i,1);
+            break;
+          }
+        }
+      }
+      if(e.x + e.w < -40) { enemies.splice(i,1); lives--; document.getElementById('lives').innerText = lives; flashScreen(); if(lives <= 0) gameOver(); }
+      const plRect = {x:player.x, y:player.y, w:player.w, h:player.h};
+      if(rects(e, plRect)){ enemies.splice(i,1); lives--; document.getElementById('lives').innerText = lives; flashScreen(); if(lives <= 0) gameOver(); }
+    }
+
+    for(let i=particles.length-1;i>=0;i--){
+      const p = particles[i]; p.x += p.vx*dt; p.y += p.vy*dt; p.life -= dt; p.vy += 0.06*dt; if(p.life <= 0) particles.splice(i,1);
+    }
+  }
+
+  function explode(x,y,count){ const out=[]; for(let i=0;i<count;i++){ const ang=Math.random()*Math.PI*2; const sp=rand(1,4); out.push({x,y,vx:Math.cos(ang)*sp,vy:Math.sin(ang)*sp,life:rand(12,36),r:rand(1,3)});} return out; }
+  let flash = 0; function flashScreen(){ flash = 12; }
+
+  function render(){
+    ctx.clearRect(0,0,W,H);
+    drawStars();
+    for(const p of particles){ ctx.globalAlpha = Math.max(0, p.life/36); ctx.beginPath(); ctx.fillStyle = neon; ctx.arc(p.x, p.y, p.r,0,Math.PI*2); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    for(const e of enemies){ drawEnemy(e); }
+    for(const b of bullets){ ctx.fillStyle = neon; roundRect(ctx, b.x, b.y, b.w, b.h, 3); ctx.fill(); }
+    drawPlayer(player);
+    if(flash > 0){ ctx.fillStyle = 'rgba(0,255,122,' + (0.08 * flash) + ')'; ctx.fillRect(0,0,W,H); flash -= 0.8; }
+  }
+
+  const stars=[]; for(let i=0;i<80;i++){ stars.push({x:rand(0,W), y:rand(0,H), r:Math.random()*1.8, vx:rand(-0.15,-0.02)}); }
+  function drawStars(){ ctx.fillStyle='#000000'; ctx.fillRect(0,0,W,H); for(const s of stars){ s.x += s.vx; if(s.x < -2) s.x = W+2; ctx.globalAlpha = 0.9; ctx.fillStyle = 'rgba(0,255,122,' + (0.06 + s.r*0.04) + ')'; ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,Math.PI*2); ctx.fill(); } ctx.globalAlpha=1; }
+
+  function drawPlayer(p){ ctx.save(); ctx.translate(p.x + p.w/2, p.y + p.h/2); ctx.beginPath(); ctx.moveTo(14,0); ctx.lineTo(-12,10); ctx.lineTo(-12,-10); ctx.closePath(); ctx.fillStyle = neon; ctx.shadowColor = neon; ctx.shadowBlur = 16; ctx.fill(); ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.shadowBlur = 0; ctx.beginPath(); ctx.ellipse(2,0,4,3,0,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+  function drawEnemy(e){ ctx.save(); ctx.translate(e.x + e.w/2, e.y + e.h/2); ctx.rotate(Math.sin((e.x+e.y)/30) * 0.3); ctx.beginPath(); ctx.rect(-e.w/2, -e.h/2, e.w, e.h); ctx.fillStyle = 'rgba(0,255,122,0.12)'; ctx.fill(); ctx.lineWidth = 1.4; ctx.strokeStyle = neon; ctx.stroke(); ctx.fillStyle = neon; ctx.beginPath(); ctx.arc(-e.w*0.15, 0, Math.max(2, e.w*0.07), 0, Math.PI*2); ctx.fill(); ctx.restore(); }
+  function roundRect(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+  function gameOver(){ running = false; setTimeout(()=>drawGameOver(),200); }
+  function drawPause(){ ctx.fillStyle='rgba(0,0,0,0.45)'; ctx.fillRect(0,0,W,H); ctx.fillStyle = neon; ctx.font = '26px "Segoe UI"'; ctx.textAlign = 'center'; ctx.fillText('PAUSED — Press Restart', W/2, H/2); }
+  function drawGameOver(){ ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(0,0,W,H); ctx.fillStyle = neon; ctx.font = '28px "Segoe UI"'; ctx.textAlign = 'center'; ctx.fillText('GAME OVER', W/2, H/2 - 20); ctx.font = '16px "Segoe UI"'; ctx.fillText('Score: ' + score, W/2, H/2 + 8); ctx.font = '13px "Segoe UI"'; ctx.fillText('Click Restart to play again', W/2, H/2 + 36); }
+
+  document.getElementById('restart').addEventListener('click', ()=>{ score=0;lives=3;level=1;enemyBaseMin=-1.7;enemyBaseMax=-0.55;enemySpawnMin=18;enemySpawnMax=45;document.getElementById('score').innerText=score;document.getElementById('lives').innerText=lives;bullets.length=0;enemies.length=0;particles.length=0;running=true;enemyTimer=6;last=performance.now();requestAnimationFrame(loop); });
+
+  enemyTimer = 6; last = performance.now(); requestAnimationFrame(loop);
+  canvas.addEventListener('click', ()=>{ bullets.push({x:player.x + player.w, y:player.y + player.h/2 - 4, w:10, h:6, vx:7}); });
+  window.addEventListener('blur', ()=>{ running = false; drawPause(); });
+  window.addEventListener('focus', ()=>{ if(lives>0){ running=true; last=performance.now(); requestAnimationFrame(loop);} });
+  </script>
+</body>
+</html>
